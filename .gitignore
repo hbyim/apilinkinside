@@ -1,0 +1,12 @@
+node_modules
+dist
+.next
+out
+data/store.json
+.DS_Store
+.venv
+spec.pdf
+spec_pages
+*.tsbuildinfo
+.env*.local
+.vscode
