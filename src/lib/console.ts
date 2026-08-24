@@ -1,8 +1,10 @@
 import { createRequestAuth, createTimestamp } from "./auth";
+import { issueAndAuthenticateKey } from "./issue";
 import { generateClientId, generateClientKey, generateClientSecret, generateServiceCode } from "./keys";
+import { FILTER_HMAC_SECRET } from "./filter-config";
 import { probeClientKey } from "./probe";
 import { getSnapshot, getStore, resetStore, updateStore } from "./store";
-import type { ApiResult, Client, KeyEnv } from "./types";
+import type { ApiResult, Client, ClientType, KeyEnv, Yn } from "./types";
 
 export async function runConsoleAction(
   action: string,
@@ -14,12 +16,13 @@ export async function runConsoleAction(
   }
 
   if (action === "preview-keys") {
+    const keyEnv: KeyEnv = body.key_env === "PROD" ? "PROD" : "DEV";
     return {
       rc: 200,
       resMsg: {
         client_id: String(body.client_id || generateClientId()),
-        client_key: generateClientKey(),
-        client_secret: generateClientSecret(),
+        client_key: generateClientKey(keyEnv),
+        client_secret: generateClientSecret(keyEnv),
         service_code: generateServiceCode(String(body.prefix || "ME")),
         timestamp: createTimestamp(),
       },
@@ -27,7 +30,7 @@ export async function runConsoleAction(
   }
 
   if (action === "sign") {
-    const secret = String(body.secret_key ?? "apilink-demo-secret");
+    const secret = String(body.secret_key || FILTER_HMAC_SECRET);
     const uri = String(body.uri ?? "/developers/v1.0/client");
     return { rc: 200, resMsg: await createRequestAuth(secret, uri) };
   }
@@ -35,8 +38,25 @@ export async function runConsoleAction(
   if (action === "issue-key") {
     const keyEnv: KeyEnv = body.key_env === "PROD" ? "PROD" : "DEV";
     const clientId = String(body.client_id || generateClientId());
-    const clientKey = String(body.client_key || generateClientKey());
-    const clientSecret = String(body.client_secret || generateClientSecret());
+    const clientKey = String(body.client_key || generateClientKey(keyEnv));
+    const clientSecret = String(body.client_secret || generateClientSecret(keyEnv));
+    const clientType: ClientType = body.client_type === "GPLUG2" ? "GPLUG2" : "GINSIDE";
+    const issued = await issueAndAuthenticateKey({
+      key_env: keyEnv,
+      client_id: clientId,
+      client_key: clientKey,
+      client_secret: clientSecret,
+      device_name: String(body.device_name || "gigagenie_inside"),
+      factory_name: String(body.factory_name || "KT"),
+      model_num: String(body.model_num || "GiGAGenie"),
+      display_yn: body.display_yn === "Y" ? "Y" : "N",
+      camera_yn: body.camera_yn === "N" ? "N" : "Y",
+      bluetooth_yn: body.bluetooth_yn === "N" ? "N" : "Y",
+      client_type: clientType,
+      os_type: body.os_type === "ios" ? "ios" : body.os_type === "android" ? "android" : undefined,
+      pkg_name: body.pkg_name ? String(body.pkg_name) : undefined,
+    });
+
     updateStore((store) => {
       if (!store.devices.some((d) => d.client_id === clientId)) {
         store.devices.push({
@@ -44,9 +64,9 @@ export async function runConsoleAction(
           device_name: String(body.device_name || "gigagenie_inside"),
           factory_name: String(body.factory_name || "KT"),
           model_num: String(body.model_num || "GiGAGenie"),
-          display_yn: body.display_yn === "Y" ? "Y" : "N",
-          camera_yn: body.camera_yn === "Y" ? "Y" : "N",
-          bluetooth_yn: body.bluetooth_yn === "Y" ? "Y" : "N",
+          display_yn: (body.display_yn === "Y" ? "Y" : "N") as Yn,
+          camera_yn: (body.camera_yn === "N" ? "N" : "Y") as Yn,
+          bluetooth_yn: (body.bluetooth_yn === "N" ? "N" : "Y") as Yn,
         });
         store.uuidCounts.push({
           client_id: clientId,
@@ -54,29 +74,46 @@ export async function runConsoleAction(
           uuid_cnt: 0,
         });
       }
-      if (!store.clients.some((c) => c.client_id === clientId && c.client_key === clientKey)) {
-        store.clients.push({
-          client_id: clientId,
-          client_type: body.client_type === "GPLUG2" ? "GPLUG2" : "GINSIDE",
-          os_type: body.os_type === "ios" ? "ios" : body.os_type === "android" ? "android" : undefined,
-          pkg_name: body.pkg_name ? String(body.pkg_name) : undefined,
-          client_key: clientKey,
-          client_secret: clientSecret,
-          voice_collect_flag: body.voice_collect_flag === "N" ? "N" : "Y",
-          key_env: keyEnv,
-          created_at: new Date().toISOString(),
-        });
-      }
-    });
-    return {
-      rc: 200,
-      resMsg: {
+      const existing = store.clients.find((c) => c.client_id === clientId && c.client_key === clientKey);
+      const row: Client = {
         client_id: clientId,
+        client_type: clientType,
+        os_type: body.os_type === "ios" ? "ios" : body.os_type === "android" ? "android" : undefined,
+        pkg_name: body.pkg_name ? String(body.pkg_name) : undefined,
         client_key: clientKey,
         client_secret: clientSecret,
+        voice_collect_flag: body.voice_collect_flag === "N" ? "N" : "Y",
         key_env: keyEnv,
-        snapshot: getSnapshot(),
-      },
+        created_at: existing?.created_at || new Date().toISOString(),
+        server_host: issued.server_host,
+        server_registered: issued.server_registered,
+        server_authorized: issued.server_authorized,
+        server_message: issued.server_message,
+        last_probe: issued.auth
+          ? {
+              at: new Date().toISOString(),
+              key_env: keyEnv,
+              target_env: keyEnv,
+              host: issued.auth.host,
+              url: issued.auth.url,
+              dns_ok: Boolean(issued.auth.http_status || issued.auth.ok),
+              tcp_ok: Boolean(issued.auth.http_status || issued.auth.ok),
+              http_status: issued.auth.http_status,
+              rc: issued.auth.rc,
+              reachable: Boolean(issued.auth.http_status || issued.auth.ok),
+              authorized: issued.server_authorized,
+              message: issued.server_message,
+              latency_ms: issued.auth.latency_ms,
+            }
+          : undefined,
+      };
+      if (existing) Object.assign(existing, row);
+      else store.clients.push(row);
+    });
+
+    return {
+      rc: issued.server_registered ? 200 : 502,
+      resMsg: { ...issued, snapshot: getSnapshot() },
     };
   }
 
@@ -101,7 +138,12 @@ export async function runConsoleAction(
       const row = s.clients.find(
         (c) => c.client_id === client.client_id && c.client_key === client.client_key,
       );
-      if (row) row.last_probe = probe;
+      if (row) {
+        row.last_probe = probe;
+        row.server_authorized = probe.authorized;
+        row.server_host = probe.host;
+        row.server_message = probe.message;
+      }
     });
     return { rc: 200, resMsg: { probe, snapshot: getSnapshot() } };
   }
@@ -123,7 +165,12 @@ export async function runConsoleAction(
         const row = s.clients.find(
           (c) => c.client_id === client.client_id && c.client_key === client.client_key,
         );
-        if (row) row.last_probe = probe;
+        if (row) {
+          row.last_probe = probe;
+          row.server_authorized = probe.authorized;
+          row.server_host = probe.host;
+          row.server_message = probe.message;
+        }
       });
     }
     return { rc: 200, resMsg: { probes, snapshot: getSnapshot() } };

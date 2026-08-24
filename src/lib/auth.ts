@@ -1,23 +1,25 @@
+/** adp-if HttpClientFilteringAPI: local time + literal Z + 4-digit rValue */
 export function createTimestamp(date = new Date()): string {
-  const yyyy = date.getUTCFullYear();
-  const MM = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(date.getUTCDate()).padStart(2, "0");
-  const HH = String(date.getUTCHours()).padStart(2, "0");
-  const mm = String(date.getUTCMinutes()).padStart(2, "0");
-  const ss = String(date.getUTCSeconds()).padStart(2, "0");
-  const SSS = String(date.getUTCMilliseconds()).padStart(3, "0");
+  const yyyy = date.getFullYear();
+  const MM = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const HH = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  const SSS = String(date.getMilliseconds()).padStart(3, "0");
   const RRRR = String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, "0");
   return `${yyyy}-${MM}-${dd}T${HH}:${mm}:${ss}.${SSS}Z${RRRR}`;
 }
 
+/** HMAC 대상은 쿼리를 뺀 path 문자열 그대로(인코딩 유지). URL 파서는 %2F를 풀어 HMAC가 깨진다. */
 export function extractUri(urlOrPath: string): string {
+  const withoutQuery = urlOrPath.split("?")[0] ?? urlOrPath;
+  if (!withoutQuery.startsWith("http")) return withoutQuery;
   try {
-    const url = urlOrPath.startsWith("http")
-      ? new URL(urlOrPath)
-      : new URL(urlOrPath, "https://dev.gigagenie.ai:13089");
-    return url.pathname;
+    const url = new URL(withoutQuery);
+    return `${url.pathname}${url.search}`.replace(/\?$/, "") || url.pathname;
   } catch {
-    return urlOrPath.split("?")[0] ?? urlOrPath;
+    return withoutQuery;
   }
 }
 

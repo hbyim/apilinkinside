@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, consoleAction, useSnapshot } from "@/lib/client";
-import type { Client, KeyProbeResult } from "@/lib/types";
+import type { Client, FilterCallResult, IssueKeyResult, KeyProbeResult } from "@/lib/types";
 import { CopyButton, Field, Toast, useToast } from "@/components/ui";
 
 const emptyForm = {
@@ -22,18 +22,25 @@ const emptyForm = {
   max_cnt: "100",
 };
 
+function Step({ label, result }: { label: string; result?: FilterCallResult }) {
+  if (!result) return null;
+  const ok = result.accepted || result.authorized;
+  return (
+    <p>
+      <span className={`badge ${ok ? "ok" : "fail"}`}>{ok ? "성공" : "실패"}</span> {label} ·{" "}
+      <span className="mono">{result.host || "-"}</span> · {result.message}
+    </p>
+  );
+}
+
 export default function KeysPage() {
   const [params] = useSearchParams();
   const { message, show } = useToast();
   const data = useSnapshot();
   const [form, setForm] = useState(emptyForm);
-  const [issued, setIssued] = useState<{
-    client_id: string;
-    client_key: string;
-    client_secret: string;
-  } | null>(null);
+  const [issued, setIssued] = useState<IssueKeyResult | null>(null);
   const [probes, setProbes] = useState<KeyProbeResult[]>([]);
-  const [probing, setProbing] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const env = params.get("env") === "PROD" ? "PROD" : "DEV";
@@ -48,16 +55,14 @@ export default function KeysPage() {
   }
 
   async function issue() {
+    setBusy(true);
     const result = await consoleAction("issue-key", form);
-    if (result.rc !== 200) {
+    setBusy(false);
+    const payload = result.resMsg as IssueKeyResult;
+    if (!payload?.client_id) {
       show(String(result.resMsg));
       return;
     }
-    const payload = result.resMsg as {
-      client_id: string;
-      client_key: string;
-      client_secret: string;
-    };
     setIssued(payload);
     setForm((prev) => ({
       ...prev,
@@ -65,11 +70,17 @@ export default function KeysPage() {
       client_key: payload.client_key,
       client_secret: payload.client_secret,
     }));
-    show(form.key_env === "PROD" ? "상용 키를 발급했습니다." : "개발용 키를 발급했습니다.");
+    if (payload.server_authorized) {
+      show(form.key_env === "PROD" ? "상용 키를 발급하고 인증했습니다." : "개발용 키를 발급하고 인증했습니다.");
+    } else if (payload.server_registered) {
+      show("서버에 키를 등록했지만 조회 인증에는 실패했습니다.");
+    } else {
+      show(payload.server_message || "Filtering 서버 등록에 실패했습니다.");
+    }
   }
 
   async function probeOne(client: Pick<Client, "client_id" | "client_key" | "client_secret" | "key_env">, targetEnv?: string) {
-    setProbing(true);
+    setBusy(true);
     const result = await consoleAction("probe-key", {
       client_id: client.client_id,
       client_key: client.client_key,
@@ -77,27 +88,27 @@ export default function KeysPage() {
       key_env: client.key_env,
       target_env: targetEnv || client.key_env,
     });
-    setProbing(false);
+    setBusy(false);
     if (result.rc !== 200) {
       show(String(result.resMsg));
       return;
     }
     const payload = result.resMsg as { probe: KeyProbeResult };
     setProbes([payload.probe]);
-    show(payload.probe.authorized ? "서버 인증에 성공했습니다." : "서버 접근 테스트를 마쳤습니다.");
+    show(payload.probe.authorized ? "서버 인증에 성공했습니다." : "서버 인증에 실패했습니다.");
   }
 
   async function probeEnv(keyEnv: "DEV" | "PROD") {
-    setProbing(true);
+    setBusy(true);
     const result = await consoleAction("probe-env", { key_env: keyEnv });
-    setProbing(false);
+    setBusy(false);
     if (result.rc !== 200) {
       show(String(result.resMsg));
       return;
     }
     const payload = result.resMsg as { probes: KeyProbeResult[] };
     setProbes(payload.probes || []);
-    show(keyEnv === "PROD" ? "상용 키 테스트를 마쳤습니다." : "개발 키 테스트를 마쳤습니다.");
+    show(keyEnv === "PROD" ? "상용 키 인증을 마쳤습니다." : "개발 키 인증을 마쳤습니다.");
   }
 
   function remove(clientId: string, key: string) {
@@ -109,9 +120,10 @@ export default function KeysPage() {
     <div>
       <h1 className="page-title">개발·상용 키 발급</h1>
       <p className="page-desc">
-        인사이드 디바이스를 등록하고 client_id, client_key, client_secret을
-        발급합니다. 개발 키로 연동 테스트를 한 뒤, 동일 단말에 상용 키를 추가로
-        발급할 수 있습니다.
+        포털과 동일하게 client_id/key/secret을 Base64 v2로 만든 뒤, Filtering Server에
+        단말(POST /developers/v1.0/device)과 클라이언트(POST /developers/v1.0/client)를
+        등록하고 GET /developers/v1.0/client/{"{clientId}"}로 인증합니다. 로컬 개발
+        서버는 CORS를 우회하는 HMAC 프록시(/api/filter)를 사용합니다.
       </p>
 
       <div className="card" style={{ marginBottom: 20 }}>
@@ -125,7 +137,7 @@ export default function KeysPage() {
         </div>
         <div className="row">
           <Field label="클라이언트 ID (비우면 자동 생성)">
-            <input value={form.client_id} onChange={(e) => set("client_id", e.target.value)} placeholder="T1234567" />
+            <input value={form.client_id} onChange={(e) => set("client_id", e.target.value)} placeholder="INSIDE:timestamp Base64" />
           </Field>
           <Field label="디바이스 이름">
             <input value={form.device_name} onChange={(e) => set("device_name", e.target.value)} />
@@ -194,8 +206,8 @@ export default function KeysPage() {
           </Field>
         </div>
         <div className="row" style={{ marginTop: 16 }}>
-          <button className="btn" onClick={issue}>
-            {form.key_env === "PROD" ? "상용 키 생성" : "개발용 키 생성"}
+          <button className="btn" disabled={busy} onClick={issue}>
+            {busy ? "서버 연동 중…" : form.key_env === "PROD" ? "상용 키 생성" : "개발용 키 생성"}
           </button>
           <button
             className="btn secondary"
@@ -212,7 +224,7 @@ export default function KeysPage() {
           </button>
           <button
             className="btn secondary"
-            disabled={probing || !form.client_id || !form.client_key || !form.client_secret}
+            disabled={busy || !form.client_id || !form.client_key || !form.client_secret}
             onClick={() =>
               probeOne({
                 client_id: form.client_id,
@@ -222,26 +234,27 @@ export default function KeysPage() {
               })
             }
           >
-            입력한 키로 서버 테스트
+            입력한 키로 서버 인증
           </button>
         </div>
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>
-        <h2 style={{ marginTop: 0 }}>서버 접근 테스트</h2>
+        <h2 style={{ marginTop: 0 }}>서버 인증</h2>
         <p className="page-desc" style={{ marginBottom: 16 }}>
-          개발 키는 inside-dev.gigagenie.ai:30109, 상용 키는 inside.gigagenie.ai:9080에
-          HTTPS 접속을 시도합니다. 브라우저 CORS로 실제 인증이 막힐 수 있습니다.
+          GET /developers/v1.0/client/{"{clientId}"} 응답에서 발급된 client_key가 있는지
+          확인합니다. 개발 키는 inside-dev.gigagenie.ai:8443, 상용 키는
+          inside.gigagenie.ai:8443 / Filtering CB를 사용합니다.
         </p>
         <div className="row">
-          <button className="btn" disabled={probing} onClick={() => probeEnv("DEV")}>
-            개발 키 일괄 테스트
+          <button className="btn" disabled={busy} onClick={() => probeEnv("DEV")}>
+            개발 키 일괄 인증
           </button>
-          <button className="btn secondary" disabled={probing} onClick={() => probeEnv("PROD")}>
-            상용 키 일괄 테스트
+          <button className="btn secondary" disabled={busy} onClick={() => probeEnv("PROD")}>
+            상용 키 일괄 인증
           </button>
         </div>
-        {probing && <p style={{ marginTop: 12 }}>서버에 접속하는 중입니다…</p>}
+        {busy && <p style={{ marginTop: 12 }}>Filtering 서버와 통신하는 중입니다…</p>}
         {probes.length > 0 && (
           <table style={{ marginTop: 16 }}>
             <thead>
@@ -285,6 +298,17 @@ export default function KeysPage() {
       {issued && (
         <div className="card" style={{ marginBottom: 20 }}>
           <h2 style={{ marginTop: 0 }}>발급된 자격 증명</h2>
+          <p>
+            <span className={`badge ${issued.server_registered ? "ok" : "fail"}`}>
+              {issued.server_registered ? "서버 등록" : "등록 실패"}
+            </span>{" "}
+            <span className={`badge ${issued.server_authorized ? "ok" : "fail"}`}>
+              {issued.server_authorized ? "인증 성공" : "인증 실패"}
+            </span>
+          </p>
+          <Step label="단말 등록" result={issued.device} />
+          <Step label="키 등록" result={issued.client} />
+          <Step label="키 인증" result={issued.auth} />
           <p className="mono">client_id: {issued.client_id}</p>
           <p className="mono">client_key: {issued.client_key}</p>
           <p className="mono">client_secret: {issued.client_secret}</p>
@@ -304,9 +328,8 @@ export default function KeysPage() {
                 <th>client_id</th>
                 <th>타입</th>
                 <th>client_key</th>
-                <th>client_secret</th>
-                <th>음성수집</th>
-                <th>최근 테스트</th>
+                <th>서버</th>
+                <th>인증</th>
                 <th></th>
               </tr>
             </thead>
@@ -321,21 +344,14 @@ export default function KeysPage() {
                   <td className="mono">{client.client_id}</td>
                   <td>{client.client_type}</td>
                   <td className="mono">{client.client_key}</td>
-                  <td className="mono">{client.client_secret}</td>
-                  <td>{client.voice_collect_flag}</td>
+                  <td className="mono">{client.server_host || "-"}</td>
                   <td>
-                    {client.last_probe ? (
-                      <span
-                        className={`badge ${client.last_probe.authorized ? "ok" : client.last_probe.reachable ? "dev" : "fail"}`}
-                      >
-                        {client.last_probe.authorized
-                          ? "인증 성공"
-                          : client.last_probe.reachable
-                            ? "연결됨/인증 실패"
-                            : "연결 실패"}
-                      </span>
+                    {client.server_authorized || client.last_probe?.authorized ? (
+                      <span className="badge ok">인증 성공</span>
+                    ) : client.server_registered || client.last_probe?.reachable ? (
+                      <span className="badge dev">등록/미인증</span>
                     ) : (
-                      "-"
+                      <span className="badge fail">미등록</span>
                     )}
                   </td>
                   <td>
@@ -357,8 +373,8 @@ export default function KeysPage() {
                     >
                       불러오기
                     </button>{" "}
-                    <button className="btn secondary" disabled={probing} onClick={() => probeOne(client)}>
-                      서버 테스트
+                    <button className="btn secondary" disabled={busy} onClick={() => probeOne(client)}>
+                      서버 인증
                     </button>{" "}
                     <button className="btn danger" onClick={() => remove(client.client_id, client.client_key)}>
                       삭제

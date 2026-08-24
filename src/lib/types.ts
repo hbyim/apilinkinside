@@ -41,6 +41,37 @@ export interface Client {
   key_env: KeyEnv;
   created_at: string;
   last_probe?: KeyProbeResult;
+  server_host?: string;
+  server_registered?: boolean;
+  server_authorized?: boolean;
+  server_message?: string;
+}
+
+export interface FilterCallResult {
+  ok: boolean;
+  accepted: boolean;
+  authorized: boolean;
+  host: string;
+  url: string;
+  http_status?: number;
+  rc?: number;
+  body: unknown;
+  message: string;
+  latency_ms: number;
+}
+
+export interface IssueKeyResult {
+  client_id: string;
+  client_key: string;
+  client_secret: string;
+  key_env: KeyEnv;
+  server_host?: string;
+  server_registered: boolean;
+  server_authorized: boolean;
+  server_message: string;
+  device?: FilterCallResult;
+  client?: FilterCallResult;
+  auth?: FilterCallResult;
 }
 
 export interface Service {
