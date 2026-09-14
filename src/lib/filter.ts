@@ -1,5 +1,6 @@
 import { createFilterAuth, FILTER_HMAC_SECRET } from "./hmac";
 import type { IssuedKey, KeyEnv } from "./keys";
+import type { InsideDevice } from "./types";
 
 export const FILTER_HOSTS: Record<KeyEnv, string[]> = {
   DEV: ["https://inside-dev.gigagenie.ai:8443", "https://dev.gigagenie.ai:30111"],
@@ -132,40 +133,44 @@ function hasClientKey(body: unknown, clientKey: string): boolean {
   return walk(body);
 }
 
-export async function registerAndAuth(key: IssuedKey) {
-  const device = await callFiltering(key.env, "POST", "/developers/v1.0/device", {
+export async function registerAndAuth(device: InsideDevice, key: IssuedKey) {
+  const deviceRes = await callFiltering(key.env, "POST", "/developers/v1.0/device", {
     client_id: key.client_id,
-    device_name: key.device_name,
-    factory_name: key.factory_name,
-    model_num: key.model_num,
-    display_yn: key.display_yn,
-    camera_yn: key.camera_yn,
-    bluetooth_yn: key.bluetooth_yn,
+    device_name: device.device_name,
+    factory_name: device.factory_name,
+    model_num: device.model_num,
+    display_yn: device.display_yn,
+    camera_yn: device.camera_yn,
+    bluetooth_yn: device.bluetooth_yn,
   });
   const clientBody: Record<string, string> = {
     client_id: key.client_id,
     client_key: key.client_key,
     client_secret: key.client_secret,
-    client_type: key.client_type,
+    client_type: device.client_type,
   };
-  if (key.os_type) clientBody.os_type = key.os_type;
-  if (key.pkg_name) clientBody.pkg_name = key.pkg_name;
+  if (device.os_type) clientBody.os_type = device.os_type;
+  if (device.pkg_name) clientBody.pkg_name = device.pkg_name;
   const client = await callFiltering(key.env, "POST", "/developers/v1.0/client", clientBody);
+  const services = device.services.length
+    ? await callFiltering(key.env, "POST", `/developers/v1.0/client/${encodeURIComponent(key.client_id)}/services`, {
+        action: "add",
+        services: device.services,
+      })
+    : undefined;
   const auth = await callFiltering(key.env, "GET", `/developers/v1.0/client/${encodeURIComponent(key.client_id)}`);
   const authorized = auth.accepted && hasClientKey(auth.body, key.client_key);
-  const registered = device.accepted && client.accepted;
-  const host = auth.host || client.host || device.host;
+  const registered = deviceRes.accepted && client.accepted;
+  const host = auth.host || client.host || deviceRes.host;
   return {
     host,
     registered,
     authorized,
     message: [
-      `단말 ${device.accepted ? "등록" : "실패"} (${device.host || "-"} ${device.message})`,
-      `키 ${client.accepted ? "등록" : "실패"} (${client.host || "-"} ${client.message})`,
-      `조회인증 ${authorized ? "성공" : "실패"} (${auth.host || "-"} ${auth.message})`,
+      `단말 ${deviceRes.accepted ? "등록" : "실패"} (${deviceRes.message})`,
+      `키 ${client.accepted ? "등록" : "실패"} (${client.message})`,
+      services ? `서비스 ${services.accepted ? "매핑" : "실패"} (${services.message})` : "서비스 없음",
+      `조회인증 ${authorized ? "성공" : "실패"} (${auth.message})`,
     ].join(" · "),
-    device,
-    client,
-    auth,
   };
 }

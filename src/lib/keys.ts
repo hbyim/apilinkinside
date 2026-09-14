@@ -12,20 +12,10 @@ export type KeyEnv = "DEV" | "PROD";
 export type ClientType = "GINSIDE" | "GPLUG2";
 
 export interface IssuedKey {
-  id: string;
   env: KeyEnv;
-  client_type: ClientType;
   client_id: string;
   client_key: string;
   client_secret: string;
-  device_name: string;
-  factory_name: string;
-  model_num: string;
-  display_yn: "Y" | "N";
-  camera_yn: "Y" | "N";
-  bluetooth_yn: "Y" | "N";
-  os_type?: "ios" | "android";
-  pkg_name?: string;
   created_at: string;
   filter_host?: string;
   filter_registered?: boolean;
